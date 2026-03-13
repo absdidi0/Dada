@@ -70,10 +70,10 @@ class RiskController:
                  max_daily_loss:  float = None,
                  max_drawdown:    float = None,
                  max_positions:   int   = 3):
-        self.sizing_method  = sizing_method  or 'kelly'
-        self.risk_per_trade = risk_per_trade or settings.RISK_PER_TRADE
-        self.max_daily_loss = max_daily_loss or settings.MAX_DAILY_LOSS
-        self.max_drawdown   = max_drawdown   or settings.MAX_DRAWDOWN
+        self.sizing_method  = sizing_method if sizing_method is not None else 'kelly'
+        self.risk_per_trade = risk_per_trade if risk_per_trade is not None else settings.RISK_PER_TRADE
+        self.max_daily_loss = max_daily_loss if max_daily_loss is not None else settings.MAX_DAILY_LOSS
+        self.max_drawdown   = max_drawdown if max_drawdown is not None else settings.MAX_DRAWDOWN
         self.max_positions  = max_positions
 
     # ─────────────────────────────────────────────

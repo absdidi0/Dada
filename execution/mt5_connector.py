@@ -21,6 +21,7 @@ logger = get_logger(__name__)
 class MT5Connector:
     def __init__(self):
         self.connected   = False
+        self.demo_mode   = False    # True = no real MT5, fake prices
         self.mt5         = None
         self._lock       = threading.Lock()      # Thread-Safety
         self._reconnect_attempts = 0
@@ -35,8 +36,9 @@ class MT5Connector:
     def connect(self) -> bool:
         with self._lock:
             if not settings.MT5_ENABLED:
-                logger.info("MT5 disabled — running in demo mode")
+                logger.warning("MT5 disabled — running in DEMO mode (no real trades)")
                 self.connected = True
+                self.demo_mode = True
                 self.account_info = {
                     'login': 0, 'balance': settings.INITIAL_CAPITAL,
                     'equity': settings.INITIAL_CAPITAL, 'margin': 0,
@@ -68,8 +70,16 @@ class MT5Connector:
                 return True
 
             except ImportError:
-                logger.warning("MetaTrader5 not installed — demo mode")
+                if settings.MT5_ENABLED:
+                    logger.error(
+                        "MetaTrader5 package not installed but MT5_ENABLED=True! "
+                        "Install with: pip install MetaTrader5"
+                    )
+                    self.connected = False
+                    return False
+                logger.warning("MetaTrader5 not installed — running in DEMO mode (no real trades)")
                 self.connected = True
+                self.demo_mode = True
                 self.account_info = {
                     'login': 0, 'balance': settings.INITIAL_CAPITAL,
                     'equity': settings.INITIAL_CAPITAL,
@@ -118,8 +128,10 @@ class MT5Connector:
         """فحص صحة الاتصال"""
         if not self.connected:
             return False
+        if self.demo_mode:
+            return True
         if not self.mt5:
-            return True   # demo mode
+            return False
         try:
             info = self.mt5.account_info()
             return info is not None
@@ -167,7 +179,26 @@ class MT5Connector:
                         }
                 except Exception as e:
                     logger.debug(f"symbol_info error: {e}")
-            return {'bid': 2000.0, 'ask': 2000.5, 'spread': 0.5, 'digits': 2, 'point': 0.01}
+            if self.demo_mode:
+                return {'bid': 2000.0, 'ask': 2000.5, 'spread': 0.5,
+                        'digits': 2, 'point': 0.01, 'demo': True}
+            return {'bid': 0, 'ask': 0, 'spread': 0, 'digits': 2, 'point': 0.01}
+
+    def get_swap_rates(self, symbol: str) -> Dict:
+        """Fetch live swap rates from MT5 instead of using hardcoded values"""
+        with self._lock:
+            if self.mt5:
+                try:
+                    info = self.mt5.symbol_info(symbol)
+                    if info:
+                        return {
+                            'swap_long': info.swap_long,
+                            'swap_short': info.swap_short,
+                        }
+                except Exception as e:
+                    logger.debug(f"get_swap_rates error: {e}")
+            # Fallback defaults
+            return {'swap_long': -3.5, 'swap_short': 1.5}
 
     def get_current_price(self, symbol: str) -> float:
         info = self.get_symbol_info(symbol)
@@ -275,9 +306,47 @@ class MT5Connector:
                 return {'success': False, 'error': str(e)}
 
     def send_market_order(self, symbol: str, side: str, volume: float,
-                          sl: int = 0, tp: int = 0, comment: str = '') -> Dict:
-        """واجهة متوافقة مع الكود القديم"""
-        return self.send_order(symbol, side, volume)
+                          sl: float = 0, tp: float = 0, comment: str = '') -> Dict:
+        """واجهة متوافقة مع الكود القديم — تمرر SL/TP لـ send_order"""
+        return self.send_order(
+            symbol, side, volume,
+            stop_loss=sl if sl else None,
+            take_profit=tp if tp else None,
+        )
+
+    def modify_position(self, ticket: int, stop_loss: float = None,
+                         take_profit: float = None) -> Dict:
+        """تعديل SL/TP لمركز مفتوح على MT5"""
+        with self._lock:
+            if not self.mt5:
+                logger.info(f"Demo mode: modify ticket={ticket} SL={stop_loss} TP={take_profit}")
+                return {'success': True, 'order_id': ticket}
+            try:
+                positions = self.mt5.positions_get(ticket=ticket)
+                if not positions:
+                    return {'success': False, 'error': 'Position not found'}
+
+                pos = positions[0]
+                sym_info = self.mt5.symbol_info(pos.symbol)
+                digits = sym_info.digits if sym_info else 2
+
+                request = {
+                    'action':   self.mt5.TRADE_ACTION_SLTP,
+                    'symbol':   pos.symbol,
+                    'position': ticket,
+                    'sl':       round(stop_loss, digits) if stop_loss is not None else pos.sl,
+                    'tp':       round(take_profit, digits) if take_profit is not None else pos.tp,
+                }
+                result = self.mt5.order_send(request)
+                if result and result.retcode == self.mt5.TRADE_RETCODE_DONE:
+                    logger.info(f"Modified ticket={ticket}: SL={request['sl']} TP={request['tp']}")
+                    return {'success': True, 'order_id': ticket}
+                err = result.comment if result else 'Unknown'
+                logger.error(f"modify_position failed: {err}")
+                return {'success': False, 'error': err}
+            except Exception as e:
+                logger.error(f"modify_position error: {e}")
+                return {'success': False, 'error': str(e)}
 
     def close_position(self, ticket: int) -> Dict:
         with self._lock:

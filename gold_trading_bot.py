@@ -328,8 +328,13 @@ class GoldTradingBot:
                 f"History_n={len(trade_history)}"
             )
 
-        # ── SL/TP monitoring ──────────────────────────────
-        price_now = float(df['close'].iloc[-1])
+        # ── SL/TP monitoring — use live price from MT5 ────
+        try:
+            price_now = mt5_connector.get_current_price(self.symbol)
+            if not price_now or price_now <= 0:
+                price_now = float(df['close'].iloc[-1])
+        except Exception:
+            price_now = float(df['close'].iloc[-1])
         executor.check_and_close_stops({self.symbol: price_now})
 
         # ── Online Learning ───────────────────────────────
@@ -414,18 +419,23 @@ class GoldTradingBot:
         # ── 5. إعادة تدريب Ensemble في background thread ──
         if len(trade_history) > 0 and len(trade_history) % 50 == 0:
             import threading
-            def _retrain():
-                logger.info("🔄 Background retrain started (50 trades)...")
-                try:
-                    df_retrain = self._fetch_data(n_bars=3000)
-                    if df_retrain is not None and len(df_retrain) > 500:
-                        ensemble_system.train(df_retrain, horizon=3, n_splits=5)
-                        ensemble_system.save()
-                        logger.info("✓ Background retrain complete")
-                except Exception as e:
-                    logger.warning(f"Background retrain error: {e}")
-            t = threading.Thread(target=_retrain, daemon=True, name="retrain")
-            t.start()
+            # Prevent race condition: only retrain if not already retraining
+            if not getattr(self, '_is_retraining', False):
+                self._is_retraining = True
+                def _retrain():
+                    logger.info("Background retrain started (50 trades)...")
+                    try:
+                        df_retrain = self._fetch_data(n_bars=3000)
+                        if df_retrain is not None and len(df_retrain) > 500:
+                            ensemble_system.train(df_retrain, horizon=3, n_splits=5)
+                            ensemble_system.save()
+                            logger.info("Background retrain complete")
+                    except Exception as e:
+                        logger.warning(f"Background retrain error: {e}")
+                    finally:
+                        self._is_retraining = False
+                t = threading.Thread(target=_retrain, daemon=True, name="retrain")
+                t.start()
 
     # ─────────────────────────────────────────────
     #  التصويت الثلاثي
@@ -559,6 +569,19 @@ class GoldTradingBot:
         self._stopping = True
         self.running   = False
 
+        # Close all open positions before shutting down
+        open_symbols = list(portfolio_engine.positions.keys())
+        if open_symbols:
+            logger.info(f"Closing {len(open_symbols)} open position(s) before shutdown...")
+            for symbol in open_symbols:
+                try:
+                    price = mt5_connector.get_current_price(symbol)
+                    result = portfolio_engine.close_position(symbol, price)
+                    pnl = result.get('pnl', 0)
+                    logger.info(f"  Closed {symbol}: PnL={pnl:+.2f}")
+                except Exception as e:
+                    logger.error(f"  Failed to close {symbol}: {e}")
+
         try:
             ol_manager.shutdown()
         except Exception:
@@ -579,7 +602,7 @@ class GoldTradingBot:
         except Exception:
             pass
 
-        send_telegram_message("🛑 Gold Bot v5.0 STOPPED")
+        send_telegram_message("Gold Bot v5.0 STOPPED")
         logger.info("Bot stopped cleanly")
 
     def _on_signal(self, signum, frame):

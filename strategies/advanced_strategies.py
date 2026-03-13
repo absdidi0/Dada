@@ -19,7 +19,9 @@ import pandas as pd
 import numpy as np
 from typing import Dict, Optional, Tuple
 import warnings
-warnings.filterwarnings('ignore')
+# Only suppress known-noisy warnings, not everything
+warnings.filterwarnings('ignore', category=FutureWarning)
+warnings.filterwarnings('ignore', category=RuntimeWarning, message='.*invalid value.*')
 
 
 # ═══════════════════════════════════════════════════════════════

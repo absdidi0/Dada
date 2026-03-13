@@ -71,8 +71,17 @@ class OrderManager:
     def modify_order(self, order_id: int,
                      stop_loss: float = None,
                      take_profit: float = None) -> Dict:
-        logger.info(f"Modified order {order_id}: SL={stop_loss}, TP={take_profit}")
-        return {'success': True, 'order_id': order_id}
+        """تعديل SL/TP لمركز مفتوح — يُرسل فعلياً لـ MT5"""
+        result = self.mt5.modify_position(
+            ticket=order_id,
+            stop_loss=stop_loss,
+            take_profit=take_profit,
+        )
+        if result.get('success'):
+            logger.info(f"Modified order {order_id}: SL={stop_loss}, TP={take_profit}")
+        else:
+            logger.error(f"modify_order failed {order_id}: {result.get('error', '?')}")
+        return result
 
     def cancel_order(self, order_id: int) -> Dict:
         logger.info(f"Cancelled order {order_id}")

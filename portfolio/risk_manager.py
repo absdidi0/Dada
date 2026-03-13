@@ -22,8 +22,8 @@ class RiskManager:
                  max_drawdown: float = None,
                  max_positions: int = 3):
 
-        self.max_daily_loss   = max_daily_loss  or settings.MAX_DAILY_LOSS
-        self.max_drawdown     = max_drawdown    or settings.MAX_DRAWDOWN
+        self.max_daily_loss   = max_daily_loss if max_daily_loss is not None else settings.MAX_DAILY_LOSS
+        self.max_drawdown     = max_drawdown if max_drawdown is not None else settings.MAX_DRAWDOWN
         self.max_positions    = max_positions
 
         self.current_capital  = float(settings.INITIAL_CAPITAL)

@@ -37,9 +37,9 @@ class RealisticBacktestEngine:
                  use_variable_spread:bool  = True):
 
         self.initial_capital     = initial_capital
-        self.spread_pips_avg     = spread_pips_avg or settings.SPREAD_PIPS_AVG
-        self.spread_pips_min     = spread_pips_min or settings.SPREAD_PIPS_MIN
-        self.spread_pips_max     = spread_pips_max or settings.SPREAD_PIPS_MAX
+        self.spread_pips_avg     = spread_pips_avg if spread_pips_avg is not None else settings.SPREAD_PIPS_AVG
+        self.spread_pips_min     = spread_pips_min if spread_pips_min is not None else settings.SPREAD_PIPS_MIN
+        self.spread_pips_max     = spread_pips_max if spread_pips_max is not None else settings.SPREAD_PIPS_MAX
         self.commission_per_lot  = commission_per_lot
         self.swap_long           = swap_long
         self.swap_short          = swap_short
