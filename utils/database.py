@@ -22,7 +22,7 @@ logger = get_logger(__name__)
 class Database:
     _ALLOWED_TABLES = {
         'trades', 'performance_metrics', 'equity_curve',
-        'signals', 'optimization_results'
+        'signals', 'optimization_results', 'bot_state'
     }
 
     def __init__(self, db_path: str = None):
@@ -166,7 +166,13 @@ class Database:
             'win_rate':   'REAL',
         })
 
-        logger.info("✓ Database schema initialized")
+        self.create_table('bot_state', {
+            'key':   'TEXT PRIMARY KEY',
+            'value': 'TEXT NOT NULL',
+            'updated_at': 'TEXT NOT NULL',
+        })
+
+        logger.info("Database schema initialized")
 
     # ─────────────────────────────────────────────
     #  Helpers للاستخدام اليومي
@@ -250,6 +256,31 @@ class Database:
             )
         except Exception:
             return pd.DataFrame()
+
+    # ── Bot state persistence ─────────────────────
+    def save_state(self, key: str, value: str):
+        """Save a key-value pair to bot_state (upsert)"""
+        try:
+            from datetime import datetime
+            with self._lock:
+                with self.get_connection() as conn:
+                    conn.execute(
+                        'INSERT OR REPLACE INTO bot_state (key, value, updated_at) '
+                        'VALUES (?, ?, ?)',
+                        (key, str(value), datetime.now().isoformat())
+                    )
+        except Exception as e:
+            logger.debug(f"save_state({key}): {e}")
+
+    def load_state(self, key: str, default: str = None) -> str:
+        """Load a value from bot_state"""
+        try:
+            row = self.fetch_one(
+                'SELECT value FROM bot_state WHERE key = ?', (key,)
+            )
+            return row[0] if row else default
+        except Exception:
+            return default
 
     # توافق مع كود قديم
     def update(self, table, data, where): pass

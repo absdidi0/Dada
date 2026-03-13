@@ -35,7 +35,7 @@ class _NullOrderManager:
 
 class PortfolioEngine:
     def __init__(self, initial_capital: float = None, order_manager=None):
-        self.initial_capital = initial_capital or settings.INITIAL_CAPITAL
+        self.initial_capital = initial_capital if initial_capital is not None else settings.INITIAL_CAPITAL
         self.positions: Dict = {}
         # Dependency Injection: order_manager مُمرَّر من الخارج (لا import من execution)
         # إذا لم يُمرَّر → NullOrderManager يُحاكي الأوامر بدون MT5
@@ -183,12 +183,16 @@ class PortfolioEngine:
             return {'success': True, 'pnl': pnl}
 
     def _calc_pnl(self, position: Dict, exit_price: float) -> float:
+        """Calculate PnL including commission cost for accurate Kelly training"""
         entry = float(position['entry_price'])
         size  = float(position['size'])
         if position['side'] == 'buy':
-            return (exit_price - entry) * size * 100   # XAUUSD 1 lot = 100 oz
+            raw_pnl = (exit_price - entry) * size * 100   # XAUUSD 1 lot = 100 oz
         else:
-            return (entry - exit_price) * size * 100
+            raw_pnl = (entry - exit_price) * size * 100
+        # Deduct round-trip commission ($7/lot) for accurate PnL
+        commission = size * 7.0
+        return raw_pnl - commission
 
     # ────────────────────────────────────────────
     #  SL/TP monitoring

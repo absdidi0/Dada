@@ -95,7 +95,9 @@ class PPOSignalModel(SignalModelBase):
         from meta_ai.regime_classifier import RegimeClassifier
         from strategies.templates import generate_signal
         try:
-            regime   = 'ranging'
+            # Use actual regime instead of hardcoded 'ranging'
+            clf = RegimeClassifier()
+            regime = str(clf.get_current_regime(df)).lower().replace('regime.', '')
             strategy, conf = ppo_selector.select(df, regime=regime)
             sig = int(generate_signal(df, strategy).iloc[-1])
             return sig, float(conf)

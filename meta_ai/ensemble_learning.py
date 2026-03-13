@@ -27,7 +27,9 @@ from sklearn.preprocessing import StandardScaler, RobustScaler
 from sklearn.model_selection import TimeSeriesSplit
 from sklearn.calibration import CalibratedClassifierCV
 import warnings
-warnings.filterwarnings('ignore')
+# Only suppress known-noisy sklearn convergence warnings, not everything
+warnings.filterwarnings('ignore', category=FutureWarning, module='sklearn')
+warnings.filterwarnings('ignore', message='.*ConvergenceWarning.*')
 
 from utils.logger import get_logger
 logger = get_logger(__name__)

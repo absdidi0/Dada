@@ -32,6 +32,7 @@ except Exception:
     pass
 from portfolio.risk_manager import risk_manager
 from portfolio.position_sizing import PositionSizing, trade_history
+from portfolio.trading_utils import news_filter, dynamic_trailing
 # generate_signal مُحقَن عبر override_signal من GoldTradingBot
 # لا حاجة لاستيراد strategies هنا
 from config.settings import settings
@@ -57,9 +58,9 @@ class Executor:
         self._circuit_breaker_until: Optional[datetime] = None
         self._error_cooldown         = 300
 
-        # Daily
-        self.daily_trade_count = 0
+        # Daily — load persisted count from DB to survive restarts
         self.max_daily_trades  = 20
+        self.daily_trade_count = self._load_daily_trade_count()
         self._last_sync        = datetime.now()
         self._sync_interval    = 60
 
@@ -108,6 +109,11 @@ class Executor:
 
             if self.daily_trade_count >= self.max_daily_trades:
                 return {'action': 'none', 'reason': 'daily_trade_limit'}
+
+            # ── News Filter — avoid trading near high-impact events ──
+            if news_filter.should_avoid_trading(datetime.now(), confidence):
+                logger.info("NewsFilter: avoiding trade near high-impact event")
+                return {'action': 'none', 'reason': 'news_filter'}
 
             # ── Risk ────────────────────────────────────────
             positions  = self.portfolio.positions
@@ -259,7 +265,60 @@ class Executor:
                 )
         except Exception as e:
             logger.debug(f"capital sync: {e}")
+
+        # Sync positions with MT5 — detect externally closed positions
+        self._sync_positions()
         self._last_sync = now
+
+    def _sync_positions(self):
+        """Compare local positions with MT5 — detect external closes"""
+        try:
+            if self.mt5.demo_mode:
+                return
+            mt5_positions = self.mt5.get_open_positions()
+            mt5_symbols = {p['symbol'] for p in mt5_positions}
+            local_symbols = set(self.portfolio.positions.keys())
+
+            # Positions closed externally (on MT5 but not in our tracker)
+            orphaned = local_symbols - mt5_symbols
+            for sym in orphaned:
+                pos = self.portfolio.positions.get(sym)
+                if pos is None:
+                    continue
+                logger.warning(f"Position {sym} closed externally on MT5!")
+                # Estimate PnL from last known price
+                try:
+                    price = self.mt5.get_current_price(sym)
+                    self.portfolio.close_position(sym, price)
+                except Exception as e:
+                    logger.error(f"Failed to reconcile {sym}: {e}")
+                    # Force remove from local tracker
+                    del self.portfolio.positions[sym]
+        except Exception as e:
+            logger.debug(f"Position sync error: {e}")
+
+    def _load_daily_trade_count(self) -> int:
+        """Load today's trade count from DB to survive restarts"""
+        try:
+            from utils.database import db
+            today = datetime.now().strftime('%Y-%m-%d')
+            saved_date = db.load_state('daily_trade_date', '')
+            if saved_date == today:
+                count = db.load_state('daily_trade_count', '0')
+                return int(count)
+        except Exception:
+            pass
+        return 0
+
+    def _save_daily_trade_count(self):
+        """Persist today's trade count to DB"""
+        try:
+            from utils.database import db
+            today = datetime.now().strftime('%Y-%m-%d')
+            db.save_state('daily_trade_date', today)
+            db.save_state('daily_trade_count', str(self.daily_trade_count))
+        except Exception:
+            pass
 
     def _risk_reason(self, rc: dict) -> str:
         if not rc.get('daily_ok'):    return 'daily_loss_limit'
@@ -335,6 +394,7 @@ class Executor:
                          spread_est: float = None):
         self.last_signal_time    = datetime.now()
         self.daily_trade_count  += 1
+        self._save_daily_trade_count()
         self._consecutive_errors = 0
         spread_est = spread_est or settings.SPREAD_PIPS_AVG
         cost_info  = trade_cost_report(size, spread_est)
@@ -371,11 +431,31 @@ class Executor:
     # ── Daily reset + SL check ───────────────────
     def reset_daily_counters(self):
         self.daily_trade_count = 0
+        self._save_daily_trade_count()
         self.risk_manager.reset_daily()
         logger.info("Daily counters reset")
 
     def check_and_close_stops(self, prices: Dict[str, float]) -> List[Dict]:
         try:
+            # Update trailing stops for open positions before checking exits
+            for sym, pos in list(self.portfolio.positions.items()):
+                price = prices.get(sym)
+                if price is None:
+                    continue
+                atr = pos.get('atr', price * 0.005)
+                side = pos.get('side', 'buy')
+                updated = dynamic_trailing.update_trailing(pos, price, atr, side)
+                # Apply updated SL/TP back to position
+                new_sl = updated.get('current_sl')
+                new_tp = updated.get('current_tp')
+                if new_sl and new_sl != pos.get('stop_loss'):
+                    pos['stop_loss'] = new_sl
+                    ticket = pos.get('ticket')
+                    if ticket:
+                        order_manager.modify_order(ticket, stop_loss=new_sl)
+                if new_tp and new_tp != pos.get('take_profit'):
+                    pos['take_profit'] = new_tp
+
             return self.portfolio.update_positions(prices)
         except Exception as e:
             logger.error(f"check_and_close_stops: {e}")
